@@ -43,4 +43,3 @@ phone and the password. "Change password" is inside the admin page. "Forgot pass
 It protects an owner-only area with a real password check on the server (salted PBKDF2 hash in KV,
 signed HttpOnly session cookie, sign-in attempt limit). The area currently offers sign-in, sign-out and
 change password. Orders are still sent to you through WhatsApp.
-Update Boutique Ahlem deployment
