@@ -301,17 +301,19 @@ export async function onRequest({ request, env }) {
   ) {
     return fail("Unsupported request.", 415);
   }
+const missing = [];
 
-  if (
-    !env.ADMIN_KV ||
-    !env.SESSION_SECRET ||
-    !env.ADMIN_SETUP_KEY
-  ) {
-    return fail(
-      "The server is not configured yet. Add the KV binding and the two secrets in Cloudflare (see README).",
-      500
-    );
-  }
+if (!env.ADMIN_KV) missing.push("ADMIN_KV");
+if (!env.ADMIN_SETUP_KEY) missing.push("ADMIN_SETUP_KEY");
+if (!env.SESSION_SECRET) missing.push("SESSION_SECRET");
+
+if (missing.length) {
+  return fail(
+    "Missing configuration: " + missing.join(", "),
+    500
+  );
+}
+  
 
   let body;
 
