@@ -1,27 +1,12 @@
 
 /**
- * Boutique Ahlem: admin sign-in API.
- * Cloudflare Pages Function, served at /api (POST only).
+ * BOUTIQUE AHLEM - ADMIN API
+ * Cloudflare Pages Function: /api
  *
- * What it does:
- * - Keeps the admin account in Cloudflare KV.
- * - Stores the password as a salted PBKDF2 hash.
- * - Signs the owner in with a secure session cookie.
- * - Lets the owner change the password.
- * - Lets the owner reset a forgotten password using the private setup key.
- *
- * Required Cloudflare settings:
+ * Required:
  * KV binding: ADMIN_KV
  * Secret: ADMIN_SETUP_KEY
  * Secret: SESSION_SECRET
- *
- * Actions:
- * status
- * setup
- * login
- * logout
- * change
- * reset
  */
 
 const ITERATIONS = 100000;
@@ -29,79 +14,79 @@ const COOKIE = "ba_session";
 const SHORT_SESSION_MS = 12 * 60 * 60 * 1000;
 const LONG_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_FAILS = 10;
-const FAIL_WINDOW_S = 15 * 60;
+const FAIL_WINDOW_S = 900;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-/* ---------- small helpers ---------- */
-
-const b64 = (buf) => {
+function b64(buffer) {
   let s = "";
-  for (const x of new Uint8Array(buf)) {
-    s += String.fromCharCode(x);
+  for (const b of new Uint8Array(buffer)) {
+    s += String.fromCharCode(b);
   }
   return btoa(s);
-};
+}
 
-const unb64 = (s) =>
-  Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+function unb64(s) {
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+}
 
-const b64u = (buf) =>
-  b64(buf).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+function b64u(buffer) {
+  return b64(buffer)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
 
-const unb64u = (s) =>
-  unb64(
+function unb64u(s) {
+  return unb64(
     s.replace(/-/g, "+").replace(/_/g, "/") +
-    "=".repeat((4 - (s.length % 4)) % 4)
+    "=".repeat((4 - s.length % 4) % 4)
   );
+}
 
-const randomB64 = (n) =>
-  b64(crypto.getRandomValues(new Uint8Array(n)));
+function randomB64(n) {
+  return b64(crypto.getRandomValues(new Uint8Array(n)));
+}
 
-const normId = (s) =>
-  String(s || "").trim().toLowerCase().replace(/[\s-]/g, "");
+function normId(s) {
+  return String(s || "").trim().toLowerCase().replace(/[\s-]/g, "");
+}
 
 function same(a, b) {
   a = String(a);
   b = String(b);
-
   if (a.length !== b.length) return false;
 
   let d = 0;
-
   for (let i = 0; i < a.length; i++) {
     d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
-
   return d === 0;
 }
 
-function json(data, status = 200, extraHeaders) {
+function json(data, status = 200, headers = []) {
   const h = new Headers({
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
+    "X-Content-Type-Options": "nosniff"
   });
 
-  if (extraHeaders) {
-    for (const [k, v] of extraHeaders) {
-      h.append(k, v);
-    }
-  }
+  for (const [k, v] of headers) h.append(k, v);
 
   return new Response(JSON.stringify(data), {
     status,
-    headers: h,
+    headers: h
   });
 }
 
-const fail = (message, status = 400, field) =>
-  json({ error: message, field }, status);
+function fail(message, status = 400, field) {
+  return json({ error: message, field }, status);
+}
 
-/* ---------- password hashing ---------- */
+/* PASSWORD HASHING */
 
-async function pbkdf2(password, saltB64, iterations) {
+async function pbkdf2(password, salt, iterations) {
   const key = await crypto.subtle.importKey(
     "raw",
     enc.encode(password),
@@ -114,8 +99,8 @@ async function pbkdf2(password, saltB64, iterations) {
     {
       name: "PBKDF2",
       hash: "SHA-256",
-      salt: unb64(saltB64),
-      iterations,
+      salt: unb64(salt),
+      iterations
     },
     key,
     256
@@ -132,7 +117,7 @@ async function makeCred(login, password) {
     salt,
     iter: ITERATIONS,
     hash: await pbkdf2(password, salt, ITERATIONS),
-    v: randomB64(9),
+    v: randomB64(9)
   };
 }
 
@@ -142,7 +127,7 @@ function passwordProblem(password, login) {
   }
 
   if (password.length > 200) {
-    return "That password is too long.";
+    return "Password is too long.";
   }
 
   if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
@@ -150,7 +135,7 @@ function passwordProblem(password, login) {
   }
 
   if (login && normId(password) === normId(login)) {
-    return "The password must be different from your email or phone.";
+    return "Password must differ from your email or phone.";
   }
 
   return null;
@@ -167,19 +152,20 @@ function loginProblem(login) {
     return null;
   }
 
-  return "Enter a valid email address or phone number.";
+  return "Enter a valid email or phone number.";
 }
 
-/* ---------- signed session cookie ---------- */
+/* SESSION */
 
-const hmacKey = (secret) =>
-  crypto.subtle.importKey(
+async function hmacKey(secret) {
+  return crypto.subtle.importKey(
     "raw",
     enc.encode(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign", "verify"]
   );
+}
 
 async function signToken(secret, payload) {
   const body = b64u(enc.encode(JSON.stringify(payload)));
@@ -197,21 +183,19 @@ async function signToken(secret, payload) {
 
 async function readToken(secret, token) {
   const [body, sig] = String(token || "").split(".");
-
   if (!body || !sig) return null;
 
   try {
-    const ok = await crypto.subtle.verify(
+    const valid = await crypto.subtle.verify(
       "HMAC",
       await hmacKey(secret),
       unb64u(sig),
       enc.encode(body)
     );
 
-    if (!ok) return null;
+    if (!valid) return null;
 
     const p = JSON.parse(dec.decode(unb64u(body)));
-
     return p && p.exp > Date.now() ? p : null;
   } catch {
     return null;
@@ -227,25 +211,28 @@ function cookieValue(request) {
 }
 
 async function sessionCookie(env, cred, remember) {
-  const ms = remember ? LONG_SESSION_MS : SHORT_SESSION_MS;
+  const duration = remember
+    ? LONG_SESSION_MS
+    : SHORT_SESSION_MS;
 
   const token = await signToken(env.SESSION_SECRET, {
     v: cred.v,
-    exp: Date.now() + ms,
+    exp: Date.now() + duration
   });
 
-  let c = `${COOKIE}=${token}; Path=/api; HttpOnly; Secure; SameSite=Strict`;
+  let value =
+    `${COOKIE}=${token}; Path=/api; HttpOnly; Secure; SameSite=Strict`;
 
   if (remember) {
-    c += `; Max-Age=${Math.floor(ms / 1000)}`;
+    value += `; Max-Age=${Math.floor(duration / 1000)}`;
   }
 
-  return ["Set-Cookie", c];
+  return ["Set-Cookie", value];
 }
 
 const clearCookie = [
   "Set-Cookie",
-  `${COOKIE}=; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
+  `${COOKIE}=; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=0`
 ];
 
 async function currentSession(request, env, cred) {
@@ -259,7 +246,7 @@ async function currentSession(request, env, cred) {
   return p && p.v === cred.v ? p : null;
 }
 
-/* ---------- attempt limiter ---------- */
+/* LOGIN LIMITER */
 
 async function tooMany(env, ip, bucket) {
   return Number(
@@ -268,21 +255,19 @@ async function tooMany(env, ip, bucket) {
 }
 
 async function addFail(env, ip, bucket) {
-  const k = `rl:${bucket}:${ip}`;
+  const key = `rl:${bucket}:${ip}`;
+  const n = Number((await env.ADMIN_KV.get(key)) || 0) + 1;
 
-  const n = Number(
-    (await env.ADMIN_KV.get(k)) || 0
-  ) + 1;
-
-  await env.ADMIN_KV.put(k, String(n), {
-    expirationTtl: FAIL_WINDOW_S,
+  await env.ADMIN_KV.put(key, String(n), {
+    expirationTtl: FAIL_WINDOW_S
   });
 }
 
-const clearFails = (env, ip, bucket) =>
-  env.ADMIN_KV.delete(`rl:${bucket}:${ip}`);
+async function clearFails(env, ip, bucket) {
+  await env.ADMIN_KV.delete(`rl:${bucket}:${ip}`);
+}
 
-/* ---------- handler ---------- */
+/* MAIN API */
 
 export async function onRequest({ request, env }) {
   if (request.method !== "POST") {
@@ -297,34 +282,35 @@ export async function onRequest({ request, env }) {
 
   if (
     !(request.headers.get("Content-Type") || "")
+      .toLowerCase()
       .includes("application/json")
   ) {
     return fail("Unsupported request.", 415);
   }
-const missing = [];
 
-if (!env.ADMIN_KV) missing.push("ADMIN_KV");
-if (!env.ADMIN_SETUP_KEY) missing.push("ADMIN_SETUP_KEY");
-if (!env.SESSION_SECRET) missing.push("SESSION_SECRET");
+  const missing = [];
 
-if (missing.length) {
-  return fail(
-    "Missing configuration: " + missing.join(", "),
-    500
-  );
-}
-  
+  if (!env.ADMIN_KV) missing.push("ADMIN_KV");
+  if (!env.ADMIN_SETUP_KEY) missing.push("ADMIN_SETUP_KEY");
+  if (!env.SESSION_SECRET) missing.push("SESSION_SECRET");
+
+  if (missing.length) {
+    return fail(
+      "Missing configuration: " + missing.join(", "),
+      500
+    );
+  }
 
   let body;
 
   try {
-    const text = await request.text();
+    const raw = await request.text();
 
-    if (text.length > 4096) {
+    if (raw.length > 4096) {
       return fail("Request too large.", 413);
     }
 
-    body = JSON.parse(text);
+    body = JSON.parse(raw);
   } catch {
     return fail("Invalid request.", 400);
   }
@@ -332,19 +318,38 @@ if (missing.length) {
   const action = body && body.action;
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
 
-  const cred = await env.ADMIN_KV.get("admin", {
-    type: "json",
-  });
+  let cred;
 
-  const session = await currentSession(request, env, cred);
+  try {
+    cred = await env.ADMIN_KV.get("admin", {
+      type: "json"
+    });
+  } catch {
+    return fail(
+      "ADMIN_KV is connected but cannot be read.",
+      500
+    );
+  }
+
+  let session;
+
+  try {
+    session = await currentSession(request, env, cred);
+  } catch {
+    return fail("Session configuration error.", 500);
+  }
+
+  /* CHECK STATUS */
 
   if (action === "status") {
     return json({
       configured: !!cred,
       authenticated: !!session,
-      login: session ? cred.login : undefined,
+      login: session ? cred.login : undefined
     });
   }
+
+  /* FIRST ACCOUNT SETUP */
 
   if (action === "setup") {
     if (cred) {
@@ -370,16 +375,10 @@ if (missing.length) {
     }
 
     const lp = loginProblem(body.login);
-
-    if (lp) {
-      return fail(lp, 400, "login");
-    }
+    if (lp) return fail(lp, 400, "login");
 
     const pp = passwordProblem(body.password, body.login);
-
-    if (pp) {
-      return fail(pp, 400, "password");
-    }
+    if (pp) return fail(pp, 400, "password");
 
     const created = await makeCred(
       String(body.login).trim(),
@@ -400,6 +399,8 @@ if (missing.length) {
     );
   }
 
+  /* NORMAL LOGIN */
+
   if (action === "login") {
     if (!cred) {
       return fail("No admin account yet.", 409);
@@ -413,23 +414,23 @@ if (missing.length) {
       );
     }
 
-    let ok = false;
+    let valid = false;
 
     try {
-      const h = await pbkdf2(
+      const hash = await pbkdf2(
         String(body.password || ""),
         cred.salt,
         cred.iter
       );
 
-      ok =
-        same(h, cred.hash) &&
+      valid =
+        same(hash, cred.hash) &&
         normId(body.login) === normId(cred.login);
     } catch {
-      ok = false;
+      valid = false;
     }
 
-    if (!ok) {
+    if (!valid) {
       await addFail(env, ip, "login");
 
       return fail(
@@ -448,13 +449,13 @@ if (missing.length) {
     );
   }
 
+  /* LOGOUT */
+
   if (action === "logout") {
-    return json(
-      { ok: true },
-      200,
-      [clearCookie]
-    );
+    return json({ ok: true }, 200, [clearCookie]);
   }
+
+  /* CHANGE PASSWORD */
 
   if (action === "change") {
     if (!session) {
@@ -469,10 +470,10 @@ if (missing.length) {
       );
     }
 
-    let ok = false;
+    let valid = false;
 
     try {
-      ok = same(
+      valid = same(
         await pbkdf2(
           String(body.current || ""),
           cred.salt,
@@ -481,10 +482,10 @@ if (missing.length) {
         cred.hash
       );
     } catch {
-      ok = false;
+      valid = false;
     }
 
-    if (!ok) {
+    if (!valid) {
       await addFail(env, ip, "login");
 
       return fail(
@@ -496,34 +497,33 @@ if (missing.length) {
 
     if (body.password === body.current) {
       return fail(
-        "Choose a password different from the current one.",
+        "Choose a different password.",
         400,
         "password"
       );
     }
 
     const pp = passwordProblem(body.password, cred.login);
+    if (pp) return fail(pp, 400, "password");
 
-    if (pp) {
-      return fail(pp, 400, "password");
-    }
-
-    const next = await makeCred(
+    const updated = await makeCred(
       cred.login,
       body.password
     );
 
     await env.ADMIN_KV.put(
       "admin",
-      JSON.stringify(next)
+      JSON.stringify(updated)
     );
 
     return json(
       { ok: true },
       200,
-      [await sessionCookie(env, next, !!body.remember)]
+      [await sessionCookie(env, updated, !!body.remember)]
     );
   }
+
+  /* RESET FORGOTTEN PASSWORD */
 
   if (action === "reset") {
     if (!cred) {
@@ -549,30 +549,28 @@ if (missing.length) {
     }
 
     const pp = passwordProblem(body.password, cred.login);
+    if (pp) return fail(pp, 400, "password");
 
-    if (pp) {
-      return fail(pp, 400, "password");
-    }
-
-    const next = await makeCred(
+    const updated = await makeCred(
       cred.login,
       body.password
     );
 
     await env.ADMIN_KV.put(
       "admin",
-      JSON.stringify(next)
+      JSON.stringify(updated)
     );
 
     await clearFails(env, ip, "key");
     await clearFails(env, ip, "login");
 
     return json(
-      { ok: true, login: next.login },
+      { ok: true, login: updated.login },
       200,
-      [await sessionCookie(env, next, false)]
+      [await sessionCookie(env, updated, false)]
     );
   }
 
   return fail("Unknown action.", 400);
-}
+                      }
+                           
